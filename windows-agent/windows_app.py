@@ -15,7 +15,13 @@ actor "local-gui"). Remote control from Android always goes through the
 agent's HMAC-authenticated HTTPS API — never through this GUI.
 
 If the agent is not already running, the GUI offers to start it
-(`agent.py --execute` on Windows, `--dry-run` elsewhere).
+(the sibling MyControlAgent.exe in the installed build, ``agent.py
+--execute`` on Windows in a source checkout, ``--dry-run`` elsewhere).
+
+Pairing codes always come from the RUNNING server process via its
+loopback-only /api/v1/local/pairing-code endpoint: the GUI's own
+in-process Agent instance has a different code, and showing that one
+makes the phone's pairing always fail.
 
 Usage:
     python3 windows_app.py [--data-dir DIR]
@@ -26,12 +32,15 @@ from __future__ import annotations
 import json
 import os
 import platform
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -55,11 +64,20 @@ class App:
         self.agent_proc: subprocess.Popen | None = None
         self._pairing_code = "------"
         self._pairing_expires = ""
+        # State of the RUNNING agent server, probed on loopback by a
+        # background thread (never block the UI thread on HTTP).
+        # The pairing code the phone needs is the SERVER's code — the GUI's
+        # in-process Agent instance has its own different code, so the GUI
+        # must never display that one when a server is running.
+        self._server_state = {"online": False, "tls": None,
+                              "code": None, "expires": 0.0}
         self._build_ui()
         self._init_agent()
         self._refresh_pairing_code()
         self._refresh_status()
         self._refresh_history()
+        threading.Thread(target=self._probe_server_loop,
+                         daemon=True).start()
 
     # -- agent lifecycle ---------------------------------------------------
 
@@ -78,14 +96,38 @@ class App:
             f"in GUI; server: http://127.0.0.1:{AGENT_PORT})")
 
     def _start_agent_server(self):
-        """Start agent.py as a subprocess with real execution on Windows."""
+        """Start the agent server.
+
+        In the installed build this launches the sibling MyControlAgent.exe
+        next to this GUI exe. (The old code ran ``agent.py`` with
+        sys.executable, which cannot work in the PyInstaller build: there is
+        no agent.py file in dist/ and sys.executable IS this GUI exe, so it
+        just opened a second GUI window and no server ever listened.)
+        In a source checkout it falls back to ``agent.py`` with the
+        current Python interpreter.
+        """
+        if self._server_state.get("online"):
+            messagebox.showinfo("Agent", "The agent server is already running.")
+            return
         if self.agent_proc is not None and self.agent_proc.poll() is None:
             messagebox.showinfo("Agent", "The agent server is already running.")
             return
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "agent.py")
-        cmd = [sys.executable, script]
-        cmd.append("--execute" if platform.system() == "Windows" else "--dry-run")
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        agent_exe = os.path.join(exe_dir, "MyControlAgent.exe")
+        mode = "--execute" if platform.system() == "Windows" else "--dry-run"
+        if os.path.exists(agent_exe):
+            cmd = [agent_exe, mode]
+        else:
+            script = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "agent.py")
+            if not os.path.exists(script):
+                messagebox.showerror(
+                    "Agent",
+                    "Could not find MyControlAgent.exe next to this app.\n\n"
+                    "Run MyControlAgent.exe yourself from a Command Prompt "
+                    "in the same folder, then pair from the phone.")
+                return
+            cmd = [sys.executable, script, mode]
         try:
             self.agent_proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -93,10 +135,83 @@ class App:
             self._set_status("Agent server starting…")
             messagebox.showinfo(
                 "Agent started",
-                f"Agent server started on port {AGENT_PORT}.\n"
-                f"Mode: {'EXECUTE' if platform.system() == 'Windows' else 'dry-run'}.")
+                f"Agent server starting on port {AGENT_PORT}.\n"
+                f"Mode: {'EXECUTE' if platform.system() == 'Windows' else 'dry-run'}.\n\n"
+                f"The pairing code will appear on the Dashboard once the "
+                f"server is online.")
         except OSError as exc:
             messagebox.showerror("Agent", f"Could not start agent: {exc}")
+
+    # -- loopback API to the running server -------------------------------
+    # The phone pairs against the RUNNING server process, so the pairing
+    # code must come from that process — via its loopback-only endpoint
+    # GET/POST /api/v1/local/pairing-code — never from this GUI's own
+    # in-process Agent instance, whose code is different and will always
+    # be rejected by the server.
+
+    def _local_api(self, method: str, path: str):
+        """Call the agent server on loopback. Returns parsed JSON or None.
+
+        Tries https first (the server uses a self-signed cert, so the
+        context is unverified on purpose — loopback only), then plain http
+        for servers running without a certificate.
+        """
+        for scheme in ("https", "http"):
+            url = f"{scheme}://127.0.0.1:{AGENT_PORT}{path}"
+            try:
+                req = urllib.request.Request(url, method=method)
+                ctx = ssl._create_unverified_context()
+                with urllib.request.urlopen(req, timeout=2,
+                                           context=ctx) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                continue
+        return None
+
+    def _probe_server_loop(self):
+        """Background probe: keep _server_state current (code, TLS, online)."""
+        while True:
+            try:
+                data = self._local_api("GET", "/api/v1/local/pairing-code")
+                if data and data.get("code"):
+                    self._server_state = {
+                        "online": True,
+                        "tls": self._probe_tls(),
+                        "code": data["code"],
+                        "expires": self._parse_expiry(
+                            data.get("expires_at", "")),
+                    }
+                else:
+                    self._server_state = {"online": False, "tls": None,
+                                          "code": None, "expires": 0.0}
+            except Exception:
+                self._server_state = {"online": False, "tls": None,
+                                      "code": None, "expires": 0.0}
+            time.sleep(5)
+
+    def _probe_tls(self):
+        """True if the server answers https on loopback, else False/None."""
+        try:
+            req = urllib.request.Request(
+                f"https://127.0.0.1:{AGENT_PORT}/api/v1/local/pairing-code",
+                method="GET")
+            with urllib.request.urlopen(
+                    req, timeout=2,
+                    context=ssl._create_unverified_context()) as resp:
+                resp.read()
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _parse_expiry(expires_at: str) -> float:
+        try:
+            from datetime import datetime, timezone
+            return datetime.strptime(
+                expires_at, "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=timezone.utc).timestamp()
+        except (ValueError, TypeError):
+            return 0.0
 
     # -- UI -----------------------------------------------------------------
 
@@ -244,17 +359,20 @@ class App:
         self.statusbar.config(text=text)
 
     def _refresh_status(self):
-        # Show the REAL serving mode (TLS vs plain HTTP) from the agent's
-        # server_status.json — never claim TLS when the agent fell back.
-        tls = None
-        try:
-            data_dir = (self.agent.data_dir if self.agent is not None
-                        else agent_mod.default_data_dir())
-            with open(os.path.join(data_dir, "server_status.json"),
-                      encoding="utf-8") as f:
-                tls = json.load(f).get("tls")
-        except (OSError, ValueError, AttributeError):
-            tls = None
+        # Show the REAL serving mode (TLS vs plain HTTP) from the running
+        # server probe — never claim TLS when the agent fell back, and
+        # never claim "Online" when no server is listening on the port.
+        server = self._server_state
+        tls = server.get("tls")
+        if tls is None:
+            try:
+                data_dir = (self.agent.data_dir if self.agent is not None
+                            else agent_mod.default_data_dir())
+                with open(os.path.join(data_dir, "server_status.json"),
+                          encoding="utf-8") as f:
+                    tls = json.load(f).get("tls")
+            except (OSError, ValueError, AttributeError):
+                tls = None
         if tls is None and self.agent is not None:
             tls = getattr(self.agent, "tls_active", None)
         if tls is True:
@@ -266,7 +384,13 @@ class App:
             self.lbl_port.config(text=f"{AGENT_PORT} (LAN only)")
         if self.agent is not None:
             self.lbl_name.config(text=self.agent.desktop_name)
-            self.lbl_status.config(text="Online — agent running on this PC")
+            if server.get("online"):
+                self.lbl_status.config(
+                    text="Online — agent running on this PC")
+            else:
+                self.lbl_status.config(
+                    text="Offline — agent server is not running "
+                         "(click Start agent server)")
             self.lbl_mac.config(text=self.agent.mac or "not detected")
             self.lbl_wol.config(
                 text=("Available — Ethernet adapter registered"
@@ -275,7 +399,20 @@ class App:
         self.root.after(5000, self._refresh_status)
 
     def _refresh_pairing_code(self):
-        if self.agent is not None:
+        # Prefer the RUNNING server's code (what the phone must enter).
+        # Only fall back to this GUI's in-process code when no server is
+        # running — and then pairing cannot work until it is started.
+        server = self._server_state
+        if server.get("online") and server.get("code"):
+            code = server["code"]
+            expires = server.get("expires") or 0.0
+            self._pairing_code = code
+            self.lbl_code.config(text=" ".join(code[i:i + 3] for i in (0, 3)))
+            remaining = max(0, int(expires - time.time()))
+            self.lbl_code_exp.config(
+                text=f"Expires in {remaining // 60}:{remaining % 60:02d} "
+                     f"(single use)")
+        elif self.agent is not None:
             code, expires = self.agent.current_pairing_code()
             if code is None:
                 code = self.agent._generate_pairing_code()
@@ -285,15 +422,30 @@ class App:
             remaining = max(0, int(expires - time.time()))
             self.lbl_code_exp.config(
                 text=f"Expires in {remaining // 60}:{remaining % 60:02d} "
-                     f"(single use)")
+                     f"(single use — start the agent server first)")
         self.root.after(1000, self._refresh_pairing_code)
 
     def _new_pairing_code(self):
+        # Regenerate the RUNNING server's code via loopback, so the code
+        # shown is the one the server will accept.
+        data = self._local_api("POST", "/api/v1/local/pairing-code")
+        if data and data.get("code"):
+            self._server_state = {
+                "online": True,
+                "tls": self._server_state.get("tls"),
+                "code": data["code"],
+                "expires": self._parse_expiry(data.get("expires_at", "")),
+            }
+            self._refresh_pairing_code()
+            self._set_status("New pairing code generated (5 min, single use).")
+            return
         if self.agent is None:
             return
         self.agent._generate_pairing_code()
         self._refresh_pairing_code()
-        self._set_status("New pairing code generated (5 min, single use).")
+        self._set_status(
+            "New pairing code generated locally — start the agent server "
+            "first, or the phone will reject it.")
 
     def _refresh_history(self):
         if self.agent is None:

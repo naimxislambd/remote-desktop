@@ -129,12 +129,12 @@ class AgentServerTest(unittest.TestCase):
         """G7: status carries the exact fields; never claims more than it knows."""
         status, headers, payload = self.authed("GET", "/api/v1/status")
         self.assertEqual(status, 200)
-        self.assertEqual(headers.get("X-MyControl-Version"), "19.1")
+        self.assertEqual(headers.get("X-MyControl-Version"), "19.2")
         for field in ("desktop_name", "power_state", "last_seen",
                       "wol_available", "mac", "ip", "version"):
             self.assertIn(field, payload, f"missing field {field}")
         self.assertEqual(payload["power_state"], "online")
-        self.assertEqual(payload["version"], "19.1")
+        self.assertEqual(payload["version"], "19.2")
         self.assertIsInstance(payload["wol_available"], bool)
         if payload["mac"]:
             parse_mac(payload["mac"])  # must be a valid MAC

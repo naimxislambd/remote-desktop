@@ -68,7 +68,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-VERSION = "19.1"
+VERSION = "19.2"
 DEFAULT_PORT = 18741
 MAX_SKEW_SECONDS = 300          # HMAC timestamp skew tolerance
 NONCE_WINDOW_SECONDS = 600      # nonce replay cache window (10 min)
