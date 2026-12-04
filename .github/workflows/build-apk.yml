@@ -1,0 +1,58 @@
+name: Build Android APK
+
+# Builds the MyControl Power Android app (Kotlin/Compose) on a
+# Microsoft-hosted Ubuntu runner. Runs on every push that touches the
+# Android app, or manually from the Actions tab.
+# Produces a GitHub Release with:
+#   MyControl-Power-debug.apk  - install on the phone, then pair with the
+#                                6-digit code from the Windows GUI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.5"
+
+      - name: Build debug APK
+        working-directory: android-app
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: List outputs
+        run: ls -l android-app/app/build/outputs/apk/debug/
+
+      - name: Publish release with the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk MyControl-Power-debug.apk
+          gh release create "apk-build-${GITHUB_RUN_NUMBER}" \
+            MyControl-Power-debug.apk \
+            --title "MyControl Power Android APK (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Built from commit ${GITHUB_SHA}. Install on the phone (allow install from unknown sources for this file), open the app, enter the PC's IP address and the 6-digit pairing code from the Windows GUI (MyControl.exe). The code expires in 5 minutes — tap 'New pairing code' in the GUI for a fresh one."

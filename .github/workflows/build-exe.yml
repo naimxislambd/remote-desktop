@@ -1,0 +1,60 @@
+name: Build Windows EXE
+
+# Builds real Windows .exe files for the MyControl power agent on a
+# Microsoft-hosted Windows runner (PyInstaller). Runs on every push that
+# touches the Windows agent, or manually from the Actions tab.
+# Produces a GitHub Release with:
+#   MyControlAgent.exe  - console agent (HTTPS API on :18741)
+#   MyControl.exe       - Tkinter GUI (dashboard, pairing code, power buttons)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "windows-agent/**"
+      - ".github/workflows/build-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+
+      - name: Build MyControlAgent.exe (console)
+        working-directory: windows-agent
+        run: pyinstaller --onefile --console --name MyControlAgent agent.py
+
+      - name: Build MyControl.exe (GUI)
+        working-directory: windows-agent
+        run: pyinstaller --onefile --windowed --name MyControl windows_app.py
+
+      - name: Smoke test the agent exe
+        working-directory: windows-agent
+        run: ./dist/MyControlAgent.exe --help
+
+      - name: List outputs
+        run: ls -l windows-agent/dist/
+
+      - name: Publish release with the exes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${GITHUB_RUN_NUMBER}" \
+            windows-agent/dist/MyControlAgent.exe \
+            windows-agent/dist/MyControl.exe \
+            --title "MyControl Windows EXE (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Built from commit ${GITHUB_SHA}. Run MyControl.exe for the GUI, or MyControlAgent.exe --execute for the background agent (HTTPS API on port 18741). See README.md for the BIOS / network-adapter / Fast Startup setup steps."
