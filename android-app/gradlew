@@ -1,0 +1,35 @@
+#!/bin/sh
+# MyControl Power — Gradle launcher.
+#
+# No wrapper jar is bundled in this repository (it is a binary blob). This
+# script uses an installed Gradle 8.5+ when present, otherwise downloads the
+# Gradle 8.5 distribution once into $HOME/.gradle-dist and runs it.
+# Requires a JDK 17+ on PATH. Usage: ./gradlew assembleDebug
+set -e
+
+REQUIRED_MAJOR=8
+DIST_URL="https://services.gradle.org/distributions/gradle-8.5-bin.zip"
+DIST_DIR="$HOME/.gradle-dist/gradle-8.5"
+
+if command -v gradle >/dev/null 2>&1; then
+    exec gradle "$@"
+fi
+
+if [ -x "$DIST_DIR/bin/gradle" ]; then
+    exec "$DIST_DIR/bin/gradle" "$@"
+fi
+
+echo "Gradle not found. Downloading Gradle 8.5 to $DIST_DIR ..." >&2
+mkdir -p "$HOME/.gradle-dist"
+TMP_ZIP="$(mktemp "$HOME/.gradle-dist/gradle-8.5.XXXXXX.zip")"
+if command -v curl >/dev/null 2>&1; then
+    curl -L -o "$TMP_ZIP" "$DIST_URL"
+elif command -v wget >/dev/null 2>&1; then
+    wget -O "$TMP_ZIP" "$DIST_URL"
+else
+    echo "ERROR: need 'gradle' installed, or curl/wget to download it." >&2
+    exit 1
+fi
+unzip -q -o "$TMP_ZIP" -d "$HOME/.gradle-dist"
+rm -f "$TMP_ZIP"
+exec "$DIST_DIR/bin/gradle" "$@"
