@@ -1,0 +1,24 @@
+[Unit]
+Description=MyControl Wake-on-LAN gateway (Section 19)
+Documentation=file:///opt/mycontrol-wol/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mycontrol
+Group=mycontrol
+WorkingDirectory=/opt/mycontrol-wol
+ExecStart=/usr/bin/python3 /opt/mycontrol-wol/gateway.py --config /opt/mycontrol-wol/config.json
+Restart=on-failure
+RestartSec=5
+# Hardening: non-root, no new privileges, private /tmp.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mycontrol-wol
+# The gateway only needs outbound UDP 9/7 (WoL) and inbound TCP 18742 (LAN).
+# It must never be reachable from the internet: do NOT port-forward 18742.
+
+[Install]
+WantedBy=multi-user.target

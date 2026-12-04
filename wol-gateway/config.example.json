@@ -1,0 +1,20 @@
+{
+    "desktops": [
+        {
+            "broadcast": "192.168.1.255",
+            "ip": "192.168.1.50",
+            "last_seen": null,
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "name": "My-PC"
+        }
+    ],
+    "host": "0.0.0.0",
+    "paired_devices": {
+        "11111111-2222-3333-4444-555555555555": "REPLACE-WITH-SECRET-FROM-gateway.py---add-device"
+    },
+    "port": 18742,
+    "wol_ports": [
+        9,
+        7
+    ]
+}
