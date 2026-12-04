@@ -10,7 +10,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -102,7 +101,13 @@ object HmacAuth {
         val nonce = UUID.randomUUID().toString()
         val message = deviceId + "\n" + timestamp + "\n" + nonce + "\n" +
             method + "\n" + path + "\n" + sha256Hex(body)
-        val secretBytes = Base64.getUrlDecoder().decode(secretBase64)
+        // The HMAC key is the pairing secret STRING itself (its UTF-8
+        // bytes), NOT the base64-decoded bytes. The canonical reference
+        // shared/power_protocol.py::_hmac_key states the stored base64url
+        // string is the canonical form, and the agent + gateway both use
+        // the string bytes. Decoding here made every signature mismatch
+        // (server audit: "bad_signature") even though pairing succeeded.
+        val secretBytes = secretBase64.toByteArray(Charsets.UTF_8)
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secretBytes, "HmacSHA256"))
         val signature = mac.doFinal(message.toByteArray(Charsets.UTF_8))
